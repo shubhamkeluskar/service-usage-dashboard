@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Morning Ops | Service usage</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6fa;color:#162640;font:15px system-ui;font-variant-numeric:tabular-nums}
+main,header div{max-width:1080px;margin:auto;padding:0 5%}
+header{background:#142440;color:white;padding:18px 0;font-weight:700}
+header span{color:#79e2cf;margin-right:10px}
+h1{letter-spacing:-1px;margin:30px 0 18px}
+form,section{display:flex;gap:14px;flex-wrap:wrap;align-items:end}
+label,small{color:#55657d;font-size:13px;display:block}
+label{flex:1}
+input,select,button{background:white;color:inherit;font:inherit;border:1px solid #ccd6e1;padding:10px;border-radius:7px;height:42px;width:100%;margin-top:6px}
+button{width:auto;cursor:pointer;color:#1757aa}
+article,.panel{background:white;border:1px solid #dde4ed;border-radius:12px;overflow:auto}
+article{flex:1;min-width:190px;padding:18px}
+strong{display:block;font-size:26px;margin:6px 0}
+section{margin-top:22px}
+aside{background:#dff5ef;color:#14594e;padding:16px;border-radius:9px;margin:16px 0}
+h2{font-size:17px;margin:18px}
+table{border-collapse:collapse;width:100%;white-space:nowrap}
+td,th{text-align:right;padding:12px 18px;border-top:1px solid #edf0f6}
+th{font-size:13px;background:#f8fafc;color:#546580}
+:first-child:is(td,th){text-align:left;font-weight:600}
+i{display:inline-block;background:#168b80;height:7px;border-radius:4px;margin-right:10px}
+footer{color:#576780;font-size:13px;margin:15px 0 35px}
+</style>
+<header><div><span>▥</span>Morning Ops</div></header>
+<main>
+<h1>Service overview</h1>
+<form onsubmit="return false">
+<label>Service<select id="service"><option value="">All services</option></select></label>
+<label>Search<input type="search" placeholder="Name or region" id="query"></label>
+<label>From<input type="date" id="start"></label>
+<label>Through<input type="date" id="end"></label>
+<button type="button" id="reset">Reset</button>
+</form>
+<div id="result" aria-live="polite">Loading…</div>
+<footer>Data checks · Repeated rows removed and names standardized. Negative costs excluded. Missing latency shown as — when no measurements are available.</footer>
+</main>
+<script src="/usage.js"></script>
+<script>
+const get = id => document.getElementById(id)
+const service = get('service'), query = get('query'), start = get('start'), end = get('end')
+const result = get('result')
+const number = n => n.toLocaleString('en-US')
+const money = n => n == null ? '—' : n.toLocaleString('en-US',{style:'currency',currency:'USD'})
+const percent = n => n == null ? '—' : n.toFixed(2) + '%'
+let data = [], names = []
+
+function render() {
+  if (start.value && end.value && start.value > end.value) {
+    result.textContent = 'Choose a start date on or before the end date.'
+    return
+  }
+  const rows = data.filter(r => (!service.value || r.service === service.value)
+    && (!start.value || r.date >= start.value) && (!end.value || r.date <= end.value)
+    && (r.service + ' ' + r.region).includes(query.value.trim().toLowerCase()))
+  if (!rows.length) {
+    result.textContent = 'No matching records. Try Reset.'
+    return
+  }
+  const total = summary(rows)
+  const groups = names.map(name => {
+    const group = rows.filter(r => r.service === name)
+    const latency = group.map(r => r.p95_ms).filter(Number.isFinite)
+    return {name, ...summary(group), peak: latency.length ? Math.max(...latency) + ' ms' : '—'}
+  }).filter(g => g.requests).sort((a,b) => b.errors - a.errors)
+  const top = groups[0]
+  const focus = top && total.errors
+    ? 'Review <b>' + top.name + '</b> · ' + number(top.errors) + ' errors (' +
+      Math.round(100 * top.errors / total.errors) + '% of selected errors). Error rate ' + percent(top.rate) + '.'
+    : 'No errors recorded.'
+  result.innerHTML = `
+    <section>
+      <article>Requests<strong>${number(total.requests)}</strong><small>${groups.length} service(s) selected</small></article>
+      <article>Error rate<strong>${percent(total.rate)}</strong><small>${number(total.errors)} errors</small></article>
+      <article>Known cost<strong>${money(total.cost)}</strong><small>${total.missing ? total.missing + ' cost value excluded' : 'USD · complete'}</small></article>
+    </section>
+    <aside>${focus}</aside>
+    <div class="panel"><h2>Services by error count</h2>
+    <table><thead><tr><th>Service</th><th>Requests</th><th>Errors</th><th>Error rate</th><th>Peak daily p95</th><th>Cost</th></tr></thead>
+    <tbody>${groups.map(g => `<tr><td>${g.name}</td><td>${number(g.requests)}</td>
+      <td><i style="width:${75*g.errors/(top.errors||1)}px"></i>${number(g.errors)}</td>
+      <td>${percent(g.rate)}</td><td>${g.peak}</td><td>${money(g.cost)}${g.missing?' *':''}</td></tr>`).join('')}</tbody></table></div>`
+}
+function reset() {
+  service.value = query.value = ''
+  start.value = start.min
+  end.value = end.max
+  render()
+}
+fetch('/api/usage').then(response => response.json()).then(rows => {
+  data = rows
+  names = [...new Set(data.map(r => r.service))].sort()
+  names.forEach(name => service.add(new Option(name,name)))
+  const dates = data.map(r => r.date).sort()
+  start.min = end.min = dates[0]
+  start.max = end.max = dates.at(-1)
+  document.querySelector('form').oninput = render
+  get('reset').onclick = reset
+  reset()
+}).catch(() => result.textContent = 'Unable to load usage. Start the server and reload.')
+</script>
+</html>
